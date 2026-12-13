@@ -7,6 +7,10 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '15'))
     }
 
+    triggers {
+        pollSCM('')
+    }
+
     parameters {
         string(name: 'PREPROD_HOST', defaultValue: '10.11.15.146', description: 'IP or hostname of the Pre-Production Ubuntu VM')
         string(name: 'PROD_HOST', defaultValue: '10.11.15.147', description: 'IP or hostname of the Production Ubuntu VM')
