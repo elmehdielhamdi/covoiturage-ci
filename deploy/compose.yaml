@@ -1,0 +1,42 @@
+name: covoiturage-${ENV_NAME:-local}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-covoiturage}
+      POSTGRES_USER: ${DB_USER:-covoiturage_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-covoiturage}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-covoiturage_user} -d ${DB_NAME:-covoiturage}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    image: ${IMAGE_NAME:-covoiturage-app}:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-covoiturage}
+      DB_USER: ${DB_USER:-covoiturage_user}
+      DB_PASSWORD: ${DB_PASSWORD:-covoiturage}
+    ports:
+      - "${APP_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/application/login >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 25s
+      retries: 10
+
+volumes:
+  postgres_data:

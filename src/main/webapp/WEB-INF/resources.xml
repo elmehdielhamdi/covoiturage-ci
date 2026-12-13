@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<resources>
+    <Resource id="covoiturageDS" type="javax.sql.DataSource">
+        JdbcDriver org.postgresql.Driver
+        JdbcUrl ${covoiturage.db.url:-jdbc:postgresql://localhost:5432/covoiturage}
+        UserName ${covoiturage.db.user:-covoiturage_user}
+        Password ${covoiturage.db.password:-covoiturage}
+        JtaManaged true
+        InitialSize 5
+        MaxTotal 40
+        ValidationQuery SELECT 1
+        TestOnBorrow true
+    </Resource>
+
+    <Resource id="covoiturageUnmanagedDS" type="javax.sql.DataSource">
+        JdbcDriver org.postgresql.Driver
+        JdbcUrl ${covoiturage.db.url:-jdbc:postgresql://localhost:5432/covoiturage}
+        UserName ${covoiturage.db.user:-covoiturage_user}
+        Password ${covoiturage.db.password:-covoiturage}
+        JtaManaged false
+        InitialSize 2
+        MaxTotal 10
+        ValidationQuery SELECT 1
+        TestOnBorrow true
+    </Resource>
+</resources>

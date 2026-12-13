@@ -1,0 +1,4 @@
+*
+!target/application-*.war
+!target/lib/postgresql.jar
+!docker/entrypoint.sh
