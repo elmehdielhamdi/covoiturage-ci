@@ -8,7 +8,7 @@ pipeline {
     }
 
     triggers {
-        pollSCM('')
+        pollSCM('H/5 * * * *')
     }
 
     parameters {
@@ -20,14 +20,17 @@ pipeline {
         string(name: 'LOCUST_USERS', defaultValue: '20', description: 'Number of concurrent Locust users')
         string(name: 'LOCUST_SPAWN_RATE', defaultValue: '5', description: 'Locust user spawn rate per second')
         string(name: 'LOCUST_RUN_TIME', defaultValue: '30s', description: 'Duration of the Locust load test')
+        string(name: 'LOAD_TEST_MAX_FAILURE_RATIO', defaultValue: '0.01', description: 'The load test fails if a larger share of requests fails (0.01 = 1 %)')
+        string(name: 'LOAD_TEST_MAX_P95_MS', defaultValue: '1500', description: 'The load test fails if the 95th percentile response time is above this value, in milliseconds')
     }
 
     environment {
         IMAGE_NAME        = 'covoiturage-app'
         IMAGE_TAG         = "build-${env.BUILD_NUMBER}"
         SSH_CREDENTIAL_ID = 'remote-labz-ssh'
-        PREPROD_DB_PASS   = 'covoiturage_preprod'
-        PROD_DB_PASS      = 'covoiturage_prod'
+        PREPROD_DB_CREDENTIAL_ID = 'preprod-db-password'
+        PROD_DB_CREDENTIAL_ID    = 'prod-db-password'
+        LOAD_TEST_CREDENTIAL_ID  = 'load-test-password'
     }
 
     stages {
@@ -58,7 +61,10 @@ pipeline {
 
         stage('Deploy to Pre-Production') {
             steps {
-                withCredentials([sshUserPrivateKey(credentialsId: "${SSH_CREDENTIAL_ID}", keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'CRED_USER')]) {
+                withCredentials([
+                    sshUserPrivateKey(credentialsId: "${SSH_CREDENTIAL_ID}", keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'CRED_USER'),
+                    string(credentialsId: "${PREPROD_DB_CREDENTIAL_ID}", variable: 'DB_PASSWORD')
+                ]) {
                     sh """
                         chmod +x deploy/deploy-remote.sh
                         TARGET_HOST="${params.PREPROD_HOST}" \\
@@ -70,7 +76,6 @@ pipeline {
                         APP_PORT="${params.PREPROD_PORT}" \\
                         DB_NAME="covoiturage_preprod" \\
                         DB_USER="covoiturage_user" \\
-                        DB_PASSWORD="${PREPROD_DB_PASS}" \\
                         DEPLOY_DIR="/home/\${CRED_USER:-${params.SSH_USER}}/covoiturage-preprod" \\
                         ./deploy/deploy-remote.sh
                     """
@@ -100,7 +105,10 @@ pipeline {
 
         stage('Deploy to Production') {
             steps {
-                withCredentials([sshUserPrivateKey(credentialsId: "${SSH_CREDENTIAL_ID}", keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'CRED_USER')]) {
+                withCredentials([
+                    sshUserPrivateKey(credentialsId: "${SSH_CREDENTIAL_ID}", keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'CRED_USER'),
+                    string(credentialsId: "${PROD_DB_CREDENTIAL_ID}", variable: 'DB_PASSWORD')
+                ]) {
                     sh """
                         chmod +x deploy/deploy-remote.sh
                         TARGET_HOST="${params.PROD_HOST}" \\
@@ -112,7 +120,6 @@ pipeline {
                         APP_PORT="${params.PROD_PORT}" \\
                         DB_NAME="covoiturage_prod" \\
                         DB_USER="covoiturage_user" \\
-                        DB_PASSWORD="${PROD_DB_PASS}" \\
                         DEPLOY_DIR="/home/\${CRED_USER:-${params.SSH_USER}}/covoiturage-prod" \\
                         ./deploy/deploy-remote.sh
                     """
@@ -122,22 +129,43 @@ pipeline {
 
         stage('Load Tests (Locust)') {
             steps {
-                sh """
-                    mkdir -p reports/load
-                    chmod a+rwx reports/load
-                    docker run --rm --network host \\
-                        -v "\${PWD}/tests/load:/mnt/locust:ro" \\
-                        -v "\${PWD}/reports/load:/reports" \\
-                        locustio/locust:2.32.4 \\
-                        -f /mnt/locust/locustfile.py \\
-                        --headless \\
-                        --host "http://${params.PROD_HOST}:${params.PROD_PORT}" \\
-                        -u "${params.LOCUST_USERS}" \\
-                        -r "${params.LOCUST_SPAWN_RATE}" \\
-                        --run-time "${params.LOCUST_RUN_TIME}" \\
-                        --csv=/reports/locust \\
-                        --html=/reports/locust-report.html
-                """
+                withCredentials([string(credentialsId: "${LOAD_TEST_CREDENTIAL_ID}", variable: 'LOAD_TEST_PASSWORD')]) {
+                    sh """
+                        mkdir -p reports/load
+                        chmod a+rwx reports/load
+                        docker run --rm --network host \\
+                            -e LOAD_TEST_PASSWORD \\
+                            -e LOAD_TEST_MAX_FAILURE_RATIO="${params.LOAD_TEST_MAX_FAILURE_RATIO}" \\
+                            -e LOAD_TEST_MAX_P95_MS="${params.LOAD_TEST_MAX_P95_MS}" \\
+                            -v "\${PWD}/tests/load:/mnt/locust:ro" \\
+                            -v "\${PWD}/reports/load:/reports" \\
+                            locustio/locust:2.32.4 \\
+                            -f /mnt/locust/locustfile.py \\
+                            --headless \\
+                            --host "http://${params.PROD_HOST}:${params.PROD_PORT}" \\
+                            -u "${params.LOCUST_USERS}" \\
+                            -r "${params.LOCUST_SPAWN_RATE}" \\
+                            --run-time "${params.LOCUST_RUN_TIME}" \\
+                            --csv=/reports/locust \\
+                            --html=/reports/locust-report.html
+                    """
+                }
+            }
+            post {
+                always {
+                    catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
+                        withCredentials([sshUserPrivateKey(credentialsId: "${SSH_CREDENTIAL_ID}", keyFileVariable: 'SSH_KEY_FILE', usernameVariable: 'CRED_USER')]) {
+                            sh """
+                                chmod +x tests/load/cleanup-prod-data.sh
+                                TARGET_HOST="${params.PROD_HOST}" \\
+                                TARGET_USER="\${CRED_USER:-${params.SSH_USER}}" \\
+                                SSH_KEY="\${SSH_KEY_FILE}" \\
+                                DEPLOY_DIR="/home/\${CRED_USER:-${params.SSH_USER}}/covoiturage-prod" \\
+                                ./tests/load/cleanup-prod-data.sh
+                            """
+                        }
+                    }
+                }
             }
         }
     }

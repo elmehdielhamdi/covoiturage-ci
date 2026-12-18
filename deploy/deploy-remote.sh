@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Remote Docker deployment script for Pre-Production and Production servers.
-# Usage:
-#   TARGET_HOST=192.168.1.20 TARGET_USER=ubuntu SSH_KEY=/path/to/key \
-#   ENV_NAME=preprod IMAGE_NAME=covoiturage-app IMAGE_TAG=42 APP_PORT=8081 \
-#   DB_NAME=covoiturage DB_USER=covoiturage_user DB_PASSWORD=secret \
-#   ./deploy/deploy-remote.sh
-
 : "${TARGET_HOST:?TARGET_HOST is required}"
 : "${TARGET_USER:=ubuntu}"
 : "${SSH_KEY:?SSH_KEY is required}"
@@ -17,51 +10,73 @@ set -euo pipefail
 : "${APP_PORT:=8081}"
 : "${DB_NAME:=covoiturage}"
 : "${DB_USER:=covoiturage_user}"
-: "${DB_PASSWORD:=covoiturage}"
+: "${DB_PASSWORD:?DB_PASSWORD is required}"
 : "${DEPLOY_DIR:=/opt/covoiturage-${ENV_NAME}}"
 : "${HEALTH_TIMEOUT_SECONDS:=120}"
 
 SSH_OPTS=(-i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes)
 REMOTE="${TARGET_USER}@${TARGET_HOST}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HEALTH_URL="http://${TARGET_HOST}:${APP_PORT}/application/health"
+
+remote() {
+    ssh "${SSH_OPTS[@]}" "${REMOTE}" "$@"
+}
+
+wait_for_health() {
+    local elapsed=0
+    echo "==> [${ENV_NAME}] Waiting for ${HEALTH_URL} (timeout: ${HEALTH_TIMEOUT_SECONDS}s)"
+    while [ "${elapsed}" -lt "${HEALTH_TIMEOUT_SECONDS}" ]; do
+        if curl -fsS --max-time 5 "${HEALTH_URL}" >/dev/null 2>&1; then
+            echo "==> [${ENV_NAME}] Application and database are UP (${elapsed}s)"
+            return 0
+        fi
+        sleep 3
+        elapsed=$((elapsed + 3))
+    done
+    return 1
+}
 
 echo "==> [${ENV_NAME}] Preparing remote directory ${DEPLOY_DIR} on ${REMOTE}"
-ssh "${SSH_OPTS[@]}" "${REMOTE}" "mkdir -p '${DEPLOY_DIR}/db'"
+remote "mkdir -p '${DEPLOY_DIR}/db'"
 
 echo "==> [${ENV_NAME}] Transferring Docker image ${IMAGE_NAME}:${IMAGE_TAG} to ${REMOTE}"
-docker save "${IMAGE_NAME}:${IMAGE_TAG}" | gzip | ssh "${SSH_OPTS[@]}" "${REMOTE}" "gunzip | docker load"
+docker save "${IMAGE_NAME}:${IMAGE_TAG}" | gzip | remote "gunzip | docker load"
 
 echo "==> [${ENV_NAME}] Uploading compose.yaml and database schema"
 scp "${SSH_OPTS[@]}" "${SCRIPT_DIR}/compose.yaml" "${REMOTE}:${DEPLOY_DIR}/compose.yaml"
 scp "${SSH_OPTS[@]}" "${SCRIPT_DIR}/db/init.sql" "${REMOTE}:${DEPLOY_DIR}/db/init.sql"
 
-echo "==> [${ENV_NAME}] Writing environment configuration and starting containers"
-ssh "${SSH_OPTS[@]}" "${REMOTE}" "cat > '${DEPLOY_DIR}/.env' <<'EOF'
-ENV_NAME=${ENV_NAME}
-IMAGE_NAME=${IMAGE_NAME}
-IMAGE_TAG=${IMAGE_TAG}
-APP_PORT=${APP_PORT}
-DB_NAME=${DB_NAME}
-DB_USER=${DB_USER}
-DB_PASSWORD=${DB_PASSWORD}
-EOF
-chmod 600 '${DEPLOY_DIR}/.env'
-cd '${DEPLOY_DIR}'
-docker compose up -d db
-docker compose up -d --force-recreate --no-deps app
-"
+echo "==> [${ENV_NAME}] Backing up previous .env and writing new configuration"
+remote "cd '${DEPLOY_DIR}' && if [ -f .env ]; then cp -p .env .env.previous; fi"
+printf "%s='%s'\n" \
+    ENV_NAME "${ENV_NAME}" \
+    IMAGE_NAME "${IMAGE_NAME}" \
+    IMAGE_TAG "${IMAGE_TAG}" \
+    APP_PORT "${APP_PORT}" \
+    DB_NAME "${DB_NAME}" \
+    DB_USER "${DB_USER}" \
+    DB_PASSWORD "${DB_PASSWORD}" \
+    | remote "umask 077 && cat > '${DEPLOY_DIR}/.env'"
 
-echo "==> [${ENV_NAME}] Waiting for http://${TARGET_HOST}:${APP_PORT}/application/login (timeout: ${HEALTH_TIMEOUT_SECONDS}s)"
-ELAPSED=0
-while [ "${ELAPSED}" -lt "${HEALTH_TIMEOUT_SECONDS}" ]; do
-    if curl -fsS "http://${TARGET_HOST}:${APP_PORT}/application/login" >/dev/null 2>&1; then
-        echo "==> [${ENV_NAME}] Application is UP and healthy (${ELAPSED}s)"
-        exit 0
+echo "==> [${ENV_NAME}] Starting database and application containers"
+if remote "cd '${DEPLOY_DIR}' && docker compose up -d --wait db && docker compose up -d --force-recreate --no-deps app" \
+    && wait_for_health; then
+    remote "rm -f '${DEPLOY_DIR}/.env.previous'" || true
+    exit 0
+fi
+
+echo "ERROR: [${ENV_NAME}] Version ${IMAGE_TAG} failed health check. Last application logs:" >&2
+remote "cd '${DEPLOY_DIR}' && docker compose logs --tail=80 app" >&2 || true
+
+if remote "test -f '${DEPLOY_DIR}/.env.previous'"; then
+    echo "==> [${ENV_NAME}] Rolling back to previous .env configuration" >&2
+    if remote "cd '${DEPLOY_DIR}' && mv .env.previous .env && docker compose up -d --force-recreate --no-deps app" \
+        && wait_for_health; then
+        echo "==> [${ENV_NAME}] Rollback succeeded" >&2
+    else
+        echo "ERROR: [${ENV_NAME}] Rollback failed" >&2
     fi
-    sleep 3
-    ELAPSED=$((ELAPSED + 3))
-done
+fi
 
-echo "ERROR: [${ENV_NAME}] Application failed health check after ${HEALTH_TIMEOUT_SECONDS}s"
-ssh "${SSH_OPTS[@]}" "${REMOTE}" "cd '${DEPLOY_DIR}' && docker compose logs --tail=80 app" || true
 exit 1

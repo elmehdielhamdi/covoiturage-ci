@@ -4,7 +4,7 @@
         JdbcDriver org.postgresql.Driver
         JdbcUrl ${covoiturage.db.url:-jdbc:postgresql://localhost:5432/covoiturage}
         UserName ${covoiturage.db.user:-covoiturage_user}
-        Password ${covoiturage.db.password:-covoiturage}
+        Password ${covoiturage.db.password}
         JtaManaged true
         InitialSize 5
         MaxTotal 40
@@ -16,7 +16,7 @@
         JdbcDriver org.postgresql.Driver
         JdbcUrl ${covoiturage.db.url:-jdbc:postgresql://localhost:5432/covoiturage}
         UserName ${covoiturage.db.user:-covoiturage_user}
-        Password ${covoiturage.db.password:-covoiturage}
+        Password ${covoiturage.db.password}
         JtaManaged false
         InitialSize 2
         MaxTotal 10

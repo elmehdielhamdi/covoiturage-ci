@@ -150,7 +150,11 @@ def test_full_carpooling_lifecycle_and_mutual_rating(browser: Browser, app_base_
         expect(passenger_page.locator(".trip-rating-score")).to_have_text("4/5")
 
         driver_page.goto(f"{app_base_url}/profile", wait_until="domcontentloaded")
-        expect(driver_page.locator(".profile-stats-grid")).to_contain_text("4")
+        stat_cards = driver_page.locator(".profile-stat-card")
+        expect(stat_cards.filter(has_text="Trajets réalisés").locator("strong")).to_have_text("1")
+        expect(stat_cards.filter(has_text="Note moyenne reçue").locator("strong")).to_have_text("4,0")
+        expect(stat_cards.filter(has_text="Trajets en tant que conducteur").locator("strong")).to_have_text("1")
+        expect(stat_cards.filter(has_text="Trajets en tant que passager").locator("strong")).to_have_text("0")
     finally:
         passenger_ctx.close()
         driver_ctx.close()
